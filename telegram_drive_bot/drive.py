@@ -558,70 +558,49 @@ async def handle(update, context):
         found_label = False
         # Для Египта: ищем только по подписи, fallback — только если вообще ничего не найдено
         if selected_country and 'egypt' in selected_country:
-            # Египет: принимаем только номера 11 цифр, начинающиеся на 010/011/012/015 и оканчивающиеся на 34
-            def _clean_egypt_digits(raw: str) -> str:
-                fix_map = {'O': '0', 'o': '0', 'I': '1', 'i': '1', 'l': '1'}
-                for k, v in fix_map.items():
-                    raw = raw.replace(k, v)
-                return re.sub(r'\D', '', raw)
-
-            def _is_valid_egypt(num: str) -> bool:
-                return bool(re.fullmatch(r'(010|011|012|015)\d{6}34', num))
-
-            def _extract_egypt_number(parts):
-                for part in parts:
-                    cleaned = _clean_egypt_digits(part)
-                    if _is_valid_egypt(cleaned):
-                        return cleaned
-                return None
-
             phone_labels_egypt = phone_labels + [r"فودافون", r"رقم فودافون", r"فودافون كاش", r"vodafone"]
-            found_egypt_number = None
-
+            found_egypt_number = False
             for idx, (t, cx, cy) in enumerate(blocks):
                 for label in phone_labels_egypt:
                     if re.search(label, t, re.I):
                         after = re.split(label, t, flags=re.I)[-1]
-                        candidate = _extract_egypt_number([after])
-                        if candidate:
-                            found_egypt_number = candidate
+                        num = ocr_phone_cleanup(after)
+                        if num:
+                            number_receiver = num
+                            found_egypt_number = True
                             break
                         if idx + 1 < len(blocks):
                             next_t = blocks[idx + 1][0]
-                            candidate = _extract_egypt_number([next_t])
-                            if candidate:
-                                found_egypt_number = candidate
+                            num2 = ocr_phone_cleanup(next_t)
+                            if num2:
+                                number_receiver = num2
+                                found_egypt_number = True
                                 break
                 if found_egypt_number:
                     break
-
             if not found_egypt_number:
                 lines = [l.strip() for l in text.split("\n") if l.strip()]
                 for idx, l in enumerate(lines):
                     for label in phone_labels_egypt:
                         if re.search(label, l, re.I):
                             after = re.split(label, l, flags=re.I)[-1]
-                            candidate = _extract_egypt_number([after])
-                            if candidate:
-                                found_egypt_number = candidate
+                            num = ocr_phone_cleanup(after)
+                            if num:
+                                number_receiver = num
+                                found_egypt_number = True
                                 break
                             if idx + 1 < len(lines):
                                 next_l = lines[idx + 1]
-                                candidate = _extract_egypt_number([next_l])
-                                if candidate:
-                                    found_egypt_number = candidate
+                                num2 = ocr_phone_cleanup(next_l)
+                                if num2:
+                                    number_receiver = num2
+                                    found_egypt_number = True
                                     break
                     if found_egypt_number:
                         break
-
-            if not found_egypt_number:
-                block_candidates = [t for t, cx, cy in blocks]
-                line_candidates = [l.strip() for l in text.split("\n") if l.strip()]
-                found_egypt_number = _extract_egypt_number(block_candidates + line_candidates)
-
-            number_receiver = found_egypt_number if found_egypt_number else None
+            # После этого не затираем number_receiver fallback-логикой!
             number = None
-            number_input = found_egypt_number if found_egypt_number else None
+            number_input = None
         else:
             # Старое поведение для других стран
             found_label = False
