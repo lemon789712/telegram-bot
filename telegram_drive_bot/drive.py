@@ -495,6 +495,8 @@ async def handle(update, context):
         except Exception:
             logger.exception("Ошибка при отправке альбома %s", m_id)
 
+    text = ""
+    blocks = []
     try:
         text = extract_text(path)
         try:
@@ -556,9 +558,10 @@ async def handle(update, context):
         found_label = False
         # Для Египта: ищем только по подписи, fallback — только если вообще ничего не найдено
         if selected_country and 'egypt' in selected_country:
+            phone_labels_egypt = phone_labels + [r"فودافون", r"رقم فودافون", r"فودافون كاش", r"vodafone"]
             found_egypt_number = False
             for idx, (t, cx, cy) in enumerate(blocks):
-                for label in phone_labels:
+                for label in phone_labels_egypt:
                     if re.search(label, t, re.I):
                         after = re.split(label, t, flags=re.I)[-1]
                         num = ocr_phone_cleanup(after)
@@ -578,7 +581,7 @@ async def handle(update, context):
             if not found_egypt_number:
                 lines = [l.strip() for l in text.split("\n") if l.strip()]
                 for idx, l in enumerate(lines):
-                    for label in phone_labels:
+                    for label in phone_labels_egypt:
                         if re.search(label, l, re.I):
                             after = re.split(label, l, flags=re.I)[-1]
                             num = ocr_phone_cleanup(after)
@@ -739,11 +742,13 @@ async def handle(update, context):
 
         # Безопасная инициализация albums[media_id], если не существует
         if media_id not in albums:
-            albums[media_id] = {"items": [], "task": None, "chat": chat_id}
+            albums[media_id] = {"items": [], "task": None, "chat": chat_id, "progress_msg_id": None}
         else:
             # Если ключ chat отсутствует (например, после старых ошибок), добавим его
             if "chat" not in albums[media_id]:
                 albums[media_id]["chat"] = chat_id
+            if "progress_msg_id" not in albums[media_id]:
+                albums[media_id]["progress_msg_id"] = None
         albums[media_id]["items"].append({
               "number_receiver": number_receiver,
               "number_input": number_input,
