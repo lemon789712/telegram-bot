@@ -664,13 +664,15 @@ async def handle(update, context):
             if label_cy is not None and all_nums:
                 # Сортируем по расстоянию по вертикали
                 all_nums_sorted = sorted(all_nums, key=lambda x: abs(x[1] - label_cy))
-                number = all_nums_sorted[0][0]
-                number_input = all_nums_sorted[0][0]
+                if not (selected_country and 'egypt' in selected_country):
+                    number = all_nums_sorted[0][0]
+                    number_input = all_nums_sorted[0][0]
             elif all_nums:
                 # Если подписи нет, берём первый номер сверху (наименьший cy)
                 all_nums_sorted = sorted(all_nums, key=lambda x: x[1])
-                number = all_nums_sorted[0][0]
-                number_input = all_nums_sorted[0][0]
+                if not (selected_country and 'egypt' in selected_country):
+                    number = all_nums_sorted[0][0]
+                    number_input = all_nums_sorted[0][0]
         # 3b. Для Бангладеш: если номер не найден — ищем номер в строках с названием магазина (Store, Shop и т.д.)
         if selected_country and 'bangladesh' in selected_country:
             store_keywords = ["store", "shop", "mart", "bazaar", "market", "outlet", "limited", "ltd"]
