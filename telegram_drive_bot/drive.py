@@ -2,6 +2,14 @@
 def ocr_phone_cleanup(text):
     import re
     text = text.upper()
+    arabic_digit_map = {
+        '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4',
+        '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9',
+        '۰': '0', '۱': '1', '۲': '2', '۳': '3', '۴': '4',
+        '۵': '5', '۶': '6', '۷': '7', '۸': '8', '۹': '9',
+    }
+    for k, v in arabic_digit_map.items():
+        text = text.replace(k, v)
     replace_map = {
         'O': '0', 'I': '1', 'L': '1', 'S': '5', 'Z': '2', 'B': '8'
     }
@@ -212,6 +220,14 @@ def extract_wallet(text):
     Возвращает номер без дефисов и пробелов, либо 'не найден'.
     """
     import re
+    arabic_digit_map = {
+        '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4',
+        '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9',
+        '۰': '0', '۱': '1', '۲': '2', '۳': '3', '۴': '4',
+        '۵': '5', '۶': '6', '۷': '7', '۸': '8', '۹': '9',
+    }
+    for k, v in arabic_digit_map.items():
+        text = text.replace(k, v)
     lines = [l.strip() for l in text.split("\n") if l.strip()]
     # 0. Поиск по подписям "номер телефона" на разных языках
     phone_labels = [
@@ -223,41 +239,52 @@ def extract_wallet(text):
         r"رقم الهاتف المحول",   # араб. номер телефона получателя
         r"رقم الهاتف"           # араб. номер телефона
     ]
+    label_found = False
     for l in lines:
         for label in phone_labels:
-            match = re.search(label, l, re.I)
-            if match:
+            if re.search(label, l, re.I):
+                label_found = True
                 # Берём только часть строки после подписи
-                after_label = l[match.end():].strip()
+                after_label = l[re.search(label, l, re.I).end():].strip()
                 # Иногда номер может быть сразу после двоеточия или пробела
                 # Например: 'رقم الهاتف المحول : 01036056491'
-                m = re.search(r"(01\d{9}|0\d{10}|\d{11,15})", after_label)
+                m = re.search(r"(01\d{9}|0\d{10}|\d{10,15})", after_label)
                 if m:
                     return m.group(0)
-                # Иногда номер может быть в начале after_label (после пробела)
-                # 1. Номер после подписи (номер получателя)
-                receiver_number = None
-                for l in lines:
-                    for label in phone_labels:
-                        match = re.search(label, l, re.I)
-                        if match:
-                            after_label = l[match.end():].strip()
-                            m = re.search(r"(01\d{9}|0\d{10}|\d{11,15})", after_label)
-                            if m:
-                                receiver_number = m.group(0)
-                                break
-                    if receiver_number:
-                        break
+                break
+        if label_found:
+            break
 
-                # 2. Номер из поля для ввода (последний номер в тексте)
-                input_number = None
-                for l in reversed(lines):
-                    l_clean = l.replace("-", "").replace(" ", "")
-                    if re.fullmatch(r"01\d{9}", l_clean) or re.fullmatch(r"0\d{10}", l_clean) or re.fullmatch(r"\d{11,15}", l_clean):
-                        input_number = l_clean
+    if label_found:
+        # 1. Номер после подписи (номер получателя)
+        receiver_number = None
+        for l in lines:
+            for label in phone_labels:
+                match = re.search(label, l, re.I)
+                if match:
+                    after_label = l[match.end():].strip()
+                    m = re.search(r"(01\d{9}|0\d{10}|\d{10,15})", after_label)
+                    if m:
+                        receiver_number = m.group(0)
                         break
+            if receiver_number:
+                break
 
-                return receiver_number or "не найден", input_number or "не найден"
+        # 2. Номер из поля для ввода (последний номер в тексте)
+        input_number = None
+        for l in reversed(lines):
+            l_clean = l.replace("-", "").replace(" ", "")
+            if re.fullmatch(r"01\d{9}", l_clean) or re.fullmatch(r"0\d{10}", l_clean) or re.fullmatch(r"\d{10,15}", l_clean):
+                input_number = l_clean
+                break
+
+        return receiver_number or "не найден", input_number or "не найден"
+
+    for l in lines:
+        m = re.search(r"\d{10,15}", l.replace("-", "").replace(" ", ""))
+        if m:
+            return m.group(0)
+    return "не найден"
 
 
 def extract_shop(text):
@@ -280,7 +307,10 @@ def extract_shop(text):
                 if len(candidate) >= 3:
                     return split_compound_name(candidate)
     # Если не нашли — ищем самую длинную строку с буквами
-    candidates = [l for l in lines if re.search(r"[A-Za-zА-Яа-яЁё]", l)]
+    candidates = [
+        l for l in lines
+        if re.search(r"[A-Za-zА-Яа-яЁё]", l) and len(l.split()) >= 2
+    ]
     if candidates:
         longest = max(candidates, key=len)
         if len(longest) >= 3:
@@ -664,13 +694,15 @@ async def handle(update, context):
             if label_cy is not None and all_nums:
                 # Сортируем по расстоянию по вертикали
                 all_nums_sorted = sorted(all_nums, key=lambda x: abs(x[1] - label_cy))
-                number = all_nums_sorted[0][0]
-                number_input = all_nums_sorted[0][0]
+                if not (selected_country and 'egypt' in selected_country):
+                    number = all_nums_sorted[0][0]
+                    number_input = all_nums_sorted[0][0]
             elif all_nums:
                 # Если подписи нет, берём первый номер сверху (наименьший cy)
                 all_nums_sorted = sorted(all_nums, key=lambda x: x[1])
-                number = all_nums_sorted[0][0]
-                number_input = all_nums_sorted[0][0]
+                if not (selected_country and 'egypt' in selected_country):
+                    number = all_nums_sorted[0][0]
+                    number_input = all_nums_sorted[0][0]
         # 3b. Для Бангладеш: если номер не найден — ищем номер в строках с названием магазина (Store, Shop и т.д.)
         if selected_country and 'bangladesh' in selected_country:
             store_keywords = ["store", "shop", "mart", "bazaar", "market", "outlet", "limited", "ltd"]
