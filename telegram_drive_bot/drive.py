@@ -21,27 +21,12 @@ def ocr_phone_cleanup(text):
 # --- Вспомогательная функция для OCR с координатами ---
 def parse_text_blocks(path):
     """
-    Выполняет OCR с координатами блоков текста с помощью easyocr.
+    Выполняет OCR с координатами блоков текста с помощью PaddleOCR.
     Возвращает список кортежей (text, center_x, center_y), где center_x и center_y — координаты центра блока (от 0 до 1).
     """
-    reader = get_ocr_reader()
-    result = reader.readtext(path, detail=1)
-    blocks = []
-    for bbox, text, conf in result:
-        # bbox: [[x1, y1], [x2, y2], [x3, y3], [x4, y4]]
-        xs = [p[0] for p in bbox]
-        ys = [p[1] for p in bbox]
-        center_x = (min(xs) + max(xs)) / 2
-        center_y = (min(ys) + max(ys)) / 2
-        # Нормализуем координаты (0..1) относительно размера изображения
-        # Для этого нужно узнать размер изображения
-        from PIL import Image
-        with Image.open(path) as img:
-            w, h = img.size
-        norm_x = center_x / w if w else 0
-        norm_y = center_y / h if h else 0
-        blocks.append((text, norm_x, norm_y))
-    return blocks
+    from ocr_pipeline import run_ocr_with_blocks
+
+    return run_ocr_with_blocks(path)
 
 # === Вспомогательные функции ===
 def split_compound_name(s: str) -> str:
@@ -88,9 +73,9 @@ def normalize_shop_name(s: str) -> str:
     return s.title()
 
 def extract_text(path):
-    reader = get_ocr_reader()
-    r = reader.readtext(path, detail=0)
-    return "\n".join(r)
+    from ocr_pipeline import run_ocr
+
+    return run_ocr(path)
 
 import asyncio
 import json
@@ -114,6 +99,13 @@ from telegram.ext import Application, MessageHandler, filters, CommandHandler, C
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 import config
+from ocr_pipeline import (
+    extract_candidate_ids,
+    extract_candidate_phones,
+    log_ocr_result,
+    mask_sensitive,
+    normalize_ocr_text,
+)
 
 
 logging.basicConfig(
@@ -207,17 +199,6 @@ def upload_file(path, parent):
     except Exception:
         logger.exception("Ошибка загрузки файла %s", path)
         raise
-
-
-################ OCR ################
-# Ленивая инициализация easyocr.Reader
-_ocr_reader = None
-def get_ocr_reader():
-    global _ocr_reader
-    if _ocr_reader is None:
-        import easyocr
-        _ocr_reader = easyocr.Reader(config.OCR_LANGS, gpu=False)  # только поддерживаемые языки
-    return _ocr_reader
 
 
 def extract_wallet(text):
@@ -388,27 +369,43 @@ def detect_country(text, ocr_blocks=None):
     return "unknown"
 
 
-def enrich_with_deepseek(ocr_text, fields):
-    missing_keys = [k for k, v in fields.items() if not v or v == "не найден"]
-    if not missing_keys:
-        return fields
+def analyze_with_deepseek(ocr_text, hints):
     if not ocr_text.strip():
-        return fields
+        return {
+            "recipient_phone": None,
+            "transaction_id": None,
+            "amount": None,
+            "currency": None,
+            "confidence": 0.0,
+        }
     if not config.DEEPSEEK_API_KEY:
-        return fields
+        return {
+            "recipient_phone": None,
+            "transaction_id": None,
+            "amount": None,
+            "currency": None,
+            "confidence": 0.0,
+        }
 
     system_prompt = (
-        "Ты помощник по извлечению данных. Верни строго JSON без пояснений, "
-        "с ключами shop, receiver, number_receiver, number_input. "
-        "Заполняй ТОЛЬКО отсутствующие поля, для неизвестных значений верни 'не найден'."
+        "Ты помощник по извлечению данных из OCR текста чеков/квитанций. "
+        "Верни строго JSON без пояснений и markdown. "
+        "Формат строго:\n"
+        "{\n"
+        '  "recipient_phone": string|null,\n'
+        '  "transaction_id": string|null,\n'
+        '  "amount": string|null,\n'
+        '  "currency": string|null,\n'
+        '  "confidence": number\n'
+        "}\n"
+        "Если номер скрыт маской (звёздочки/точки/•/*), recipient_phone = null. "
+        "Не придумывай значения, если не уверен."
     )
     user_prompt = (
         "OCR текст:\n"
         f"{ocr_text}\n\n"
-        "Текущие значения (не перезаписывай существующие):\n"
-        f"{json.dumps(fields, ensure_ascii=False)}\n\n"
-        "Нужно заполнить поля:\n"
-        f"{', '.join(missing_keys)}"
+        "Локальные кандидаты (подсказка, итог решаешь сам):\n"
+        f"{json.dumps(hints, ensure_ascii=False)}\n"
     )
 
     payload = {
@@ -420,6 +417,10 @@ def enrich_with_deepseek(ocr_text, fields):
         "temperature": 0,
     }
     headers = {"Authorization": f"Bearer {config.DEEPSEEK_API_KEY}"}
+
+    masked_payload = json.loads(json.dumps(payload, ensure_ascii=False))
+    masked_payload["messages"][1]["content"] = mask_sensitive(masked_payload["messages"][1]["content"])
+    logger.info("DeepSeek request: %s", masked_payload)
 
     try:
         response = requests.post(
@@ -434,20 +435,38 @@ def enrich_with_deepseek(ocr_text, fields):
         if content.startswith("```"):
             content = content.strip("`")
             content = re.sub(r"^json\\s*", "", content, flags=re.I).strip()
+        logger.info("DeepSeek response: %s", mask_sensitive(content))
         parsed = json.loads(content)
     except requests.RequestException:
         logger.exception("Ошибка запроса к DeepSeek")
-        return fields
+        return {
+            "recipient_phone": None,
+            "transaction_id": None,
+            "amount": None,
+            "currency": None,
+            "confidence": 0.0,
+        }
     except (KeyError, ValueError, json.JSONDecodeError):
         logger.exception("Невалидный ответ DeepSeek")
-        return fields
+        return {
+            "recipient_phone": None,
+            "transaction_id": None,
+            "amount": None,
+            "currency": None,
+            "confidence": 0.0,
+        }
 
-    for key in ("shop", "receiver", "number_receiver", "number_input"):
-        if fields.get(key) in (None, "", "не найден"):
-            candidate = parsed.get(key)
-            if candidate and candidate != "не найден":
-                fields[key] = candidate
-    return fields
+    recipient_phone = parsed.get("recipient_phone")
+    if isinstance(recipient_phone, str) and re.search(r"[*•·\u2022xX]", recipient_phone):
+        recipient_phone = None
+
+    return {
+        "recipient_phone": recipient_phone,
+        "transaction_id": parsed.get("transaction_id"),
+        "amount": parsed.get("amount"),
+        "currency": parsed.get("currency"),
+        "confidence": parsed.get("confidence", 0.0),
+    }
 
 
 ################ TELEGRAM ################
@@ -511,18 +530,37 @@ async def country_button(update, context):
 
 async def handle(update, context):
     photos = update.message.photo
-    if not photos:
+    document = None
+    if update.message.document and update.message.document.mime_type:
+        if update.message.document.mime_type.startswith("image/"):
+            document = update.message.document
+    if not photos and not document:
         return
 
     chat_id = update.effective_chat.id
     media_id = update.message.media_group_id or f"single_{update.message.id}"
+
+    if photos and not document:
+        if media_id not in albums:
+            albums[media_id] = {"items": [], "task": None, "chat": chat_id, "progress_msg_id": None}
+        if not albums[media_id].get("photo_hint_sent"):
+            await update.message.reply_text(
+                "Отправьте изображение как файл (Document) без сжатия — так распознавание будет точнее."
+            )
+            albums[media_id]["photo_hint_sent"] = True
     # --- Запрет загрузки, если страна не выбрана ---
     if not (chat_id in albums and 'selected_country' in albums[chat_id]):
         await update.message.reply_text("Перед загрузкой скриншотов выберите страну через /country")
         return
 
-    tg_file = await photos[-1].get_file()
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".jpg") as tmp:
+    if document:
+        tg_file = await document.get_file()
+        suffix = Path(document.file_name).suffix if document.file_name else ".jpg"
+    else:
+        tg_file = await photos[-1].get_file()
+        suffix = ".jpg"
+
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
         await tg_file.download_to_drive(tmp.name)
         path = tmp.name
     if not os.path.exists(path) or os.path.getsize(path) == 0:
@@ -605,9 +643,25 @@ async def handle(update, context):
             logger.exception("Ошибка при отправке альбома %s", m_id)
 
     text = ""
+    raw_text = ""
+    deepseek_result = {
+        "recipient_phone": None,
+        "transaction_id": None,
+        "amount": None,
+        "currency": None,
+        "confidence": 0.0,
+    }
     blocks = []
     try:
-        text = extract_text(path)
+        raw_text = extract_text(path)
+        text = normalize_ocr_text(raw_text)
+        log_ocr_result(path, text)
+        if len(text) < config.OCR_MIN_TEXT_LENGTH:
+            await update.message.reply_text(
+                "Отправьте изображение как файл (Document) без сжатия — так распознавание будет точнее."
+            )
+        candidate_phones = extract_candidate_phones(text)
+        candidate_ids = extract_candidate_ids(text)
         try:
             blocks = parse_text_blocks(path)
             left_blocks = [t for t, cx, cy in blocks if cx < 0.55]
@@ -812,17 +866,13 @@ async def handle(update, context):
         if not receiver or receiver == "не найден":
             receiver = extract_receiver(text)
 
-        fields = {
-            "shop": shop,
-            "receiver": receiver,
-            "number_receiver": number_receiver,
-            "number_input": number_input,
+        deepseek_hints = {
+            "phone_candidates": candidate_phones,
+            "transaction_id_candidates": candidate_ids,
         }
-        fields = enrich_with_deepseek(text, fields)
-        shop = fields["shop"]
-        receiver = fields["receiver"]
-        number_receiver = fields["number_receiver"]
-        number_input = fields["number_input"]
+        deepseek_result = analyze_with_deepseek(text, deepseek_hints)
+        if number_receiver in (None, "", "не найден") and deepseek_result.get("recipient_phone"):
+            number_receiver = deepseek_result["recipient_phone"]
 
         try:
             existing = albums.get(media_id, {}).get("items", [])
@@ -880,7 +930,11 @@ async def handle(update, context):
             "country": country,
             "user": display_name,
             "folder": f"{country}/{display_name}/{shop_parent_name or 'BAN'}/{today}",
-            "link": link
+            "link": link,
+            "transaction_id": deepseek_result.get("transaction_id"),
+            "amount": deepseek_result.get("amount"),
+            "currency": deepseek_result.get("currency"),
+            "confidence": deepseek_result.get("confidence"),
         })
         try:
             total = getattr(update.message, 'media_group_id', None)
@@ -991,7 +1045,7 @@ def main():
     app.add_handler(CommandHandler("country", country_menu))
     app.add_handler(CommandHandler("reset", country_menu))
     app.add_handler(CallbackQueryHandler(country_button, pattern=r'^country_'))
-    app.add_handler(MessageHandler(filters.PHOTO, handle))
+    app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, handle))
 
     # Установим список команд для автоподсказки Telegram
     async def set_commands(app):
