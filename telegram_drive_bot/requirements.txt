@@ -1,6 +1,7 @@
 python-telegram-bot==20.8
-easyocr==1.7.1
 opencv-python==4.10.0.84
+paddleocr==2.7.3
+paddlepaddle==2.6.1
 requests==2.32.3
 python-dotenv==1.0.1
 pyTelegramBotAPI==4.24.0
