@@ -1,0 +1,14 @@
+[Unit]
+Description=Telegram Drive OCR Bot
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/telegram_drive_bot
+EnvironmentFile=/opt/telegram_drive_bot/.env
+ExecStart=/opt/telegram_drive_bot/.venv/bin/python /opt/telegram_drive_bot/drive.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

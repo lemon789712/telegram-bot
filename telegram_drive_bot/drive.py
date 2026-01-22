@@ -91,16 +91,19 @@ def extract_text(path):
     reader = get_ocr_reader()
     r = reader.readtext(path, detail=0)
     return "\n".join(r)
+
+import asyncio
+import json
+import logging
 import os
 import re
-import tempfile
-from datetime import datetime
-import re
-import asyncio
-import logging
 import sys
-from pathlib import Path
+import tempfile
 import traceback
+from datetime import datetime
+from pathlib import Path
+
+import requests
 
 from google.oauth2.service_account import Credentials
 from google.auth.exceptions import RefreshError
@@ -113,7 +116,10 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 import config
 
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+logging.basicConfig(
+    level=getattr(logging, config.LOG_LEVEL, logging.INFO),
+    format="%(asctime)s %(levelname)s %(message)s",
+)
 logger = logging.getLogger(__name__)
 
 
@@ -127,6 +133,8 @@ albums = {}
 ################ GOOGLE ################
 
 try:
+    if not SERVICE_FILE or not Path(SERVICE_FILE).exists():
+        raise FileNotFoundError(f"Файл сервисного аккаунта не найден: {SERVICE_FILE}")
     creds = Credentials.from_service_account_file(SERVICE_FILE, scopes=config.SCOPES)
     drive = build("drive", "v3", credentials=creds)
 except Exception as e:
@@ -208,7 +216,7 @@ def get_ocr_reader():
     global _ocr_reader
     if _ocr_reader is None:
         import easyocr
-        _ocr_reader = easyocr.Reader(['en', 'ru'], gpu=False)  # только поддерживаемые языки
+        _ocr_reader = easyocr.Reader(config.OCR_LANGS, gpu=False)  # только поддерживаемые языки
     return _ocr_reader
 
 
@@ -380,6 +388,68 @@ def detect_country(text, ocr_blocks=None):
     return "unknown"
 
 
+def enrich_with_deepseek(ocr_text, fields):
+    missing_keys = [k for k, v in fields.items() if not v or v == "не найден"]
+    if not missing_keys:
+        return fields
+    if not ocr_text.strip():
+        return fields
+    if not config.DEEPSEEK_API_KEY:
+        return fields
+
+    system_prompt = (
+        "Ты помощник по извлечению данных. Верни строго JSON без пояснений, "
+        "с ключами shop, receiver, number_receiver, number_input. "
+        "Заполняй ТОЛЬКО отсутствующие поля, для неизвестных значений верни 'не найден'."
+    )
+    user_prompt = (
+        "OCR текст:\n"
+        f"{ocr_text}\n\n"
+        "Текущие значения (не перезаписывай существующие):\n"
+        f"{json.dumps(fields, ensure_ascii=False)}\n\n"
+        "Нужно заполнить поля:\n"
+        f"{', '.join(missing_keys)}"
+    )
+
+    payload = {
+        "model": config.DEEPSEEK_MODEL,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        "temperature": 0,
+    }
+    headers = {"Authorization": f"Bearer {config.DEEPSEEK_API_KEY}"}
+
+    try:
+        response = requests.post(
+            config.DEEPSEEK_API_URL,
+            headers=headers,
+            json=payload,
+            timeout=config.DEEPSEEK_TIMEOUT,
+        )
+        response.raise_for_status()
+        data = response.json()
+        content = data["choices"][0]["message"]["content"].strip()
+        if content.startswith("```"):
+            content = content.strip("`")
+            content = re.sub(r"^json\\s*", "", content, flags=re.I).strip()
+        parsed = json.loads(content)
+    except requests.RequestException:
+        logger.exception("Ошибка запроса к DeepSeek")
+        return fields
+    except (KeyError, ValueError, json.JSONDecodeError):
+        logger.exception("Невалидный ответ DeepSeek")
+        return fields
+
+    for key in ("shop", "receiver", "number_receiver", "number_input"):
+        if fields.get(key) in (None, "", "не найден"):
+            candidate = parsed.get(key)
+            if candidate and candidate != "не найден":
+                fields[key] = candidate
+    return fields
+
+
 ################ TELEGRAM ################
 
 
@@ -455,6 +525,15 @@ async def handle(update, context):
     with tempfile.NamedTemporaryFile(delete=False, suffix=".jpg") as tmp:
         await tg_file.download_to_drive(tmp.name)
         path = tmp.name
+    if not os.path.exists(path) or os.path.getsize(path) == 0:
+        logger.error("Не удалось скачать изображение из Telegram (путь: %s)", path)
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except Exception:
+            logger.exception("Не удалось удалить временный файл после ошибки загрузки")
+        await update.message.reply_text("Не удалось скачать изображение. Попробуйте ещё раз.")
+        return
 
 
     # --- Получение имени пользователя Telegram ---
@@ -733,6 +812,18 @@ async def handle(update, context):
         if not receiver or receiver == "не найден":
             receiver = extract_receiver(text)
 
+        fields = {
+            "shop": shop,
+            "receiver": receiver,
+            "number_receiver": number_receiver,
+            "number_input": number_input,
+        }
+        fields = enrich_with_deepseek(text, fields)
+        shop = fields["shop"]
+        receiver = fields["receiver"]
+        number_receiver = fields["number_receiver"]
+        number_input = fields["number_input"]
+
         try:
             existing = albums.get(media_id, {}).get("items", [])
             if shop and shop != "не найден":
@@ -867,6 +958,7 @@ async def handle(update, context):
         try:
             admin_id = getattr(config, "ADMIN_CHAT_ID", None)
             if admin_id:
+                admin_id = int(admin_id) if str(admin_id).isdigit() else admin_id
                 short_tb = tb[-1500:] if len(tb) > 1500 else tb
                 info = f"Ошибка при обработке изображения в чате {getattr(update, 'effective_chat', None)} (media_id={media_id}):\n{short_tb}"
                 await context.bot.send_message(chat_id=admin_id, text=info)
@@ -888,6 +980,12 @@ async def handle(update, context):
 
 
 def main():
+    if not BOT_TOKEN:
+        logger.error("BOT_TOKEN не задан. Укажите переменную окружения BOT_TOKEN.")
+        return
+    if not DRIVE_ID:
+        logger.error("DRIVE_ID не задан. Укажите переменную окружения DRIVE_ID.")
+        return
     app = Application.builder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("country", country_menu))

@@ -1,0 +1,12 @@
+.env
+*.env
+service_account.json
+secret-*.json
+config_local.py
+__pycache__/
+*.pyc
+.venv/
+venv/
+.tmp/
+tmp/
+.DS_Store

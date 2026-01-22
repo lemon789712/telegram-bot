@@ -1,30 +1,30 @@
+import importlib
 import os
+from importlib.util import find_spec
 
-# dotenv optional: если пакет не установлен, просто пропустим загрузку .env
-try:
-	from dotenv import load_dotenv
-	load_dotenv()
-except Exception:
-	pass
+from dotenv import load_dotenv
 
-# Токен бота Telegram. Если переменная окружения не задана, используется захардкоженное значение.
-# Внимание: хранение токена в коде небезопасно, рекомендуется использовать .env или переменные окружения.
-BOT_TOKEN = os.getenv("BOT_TOKEN", "8323370317:AAF4s59tNdxmwQ3Ky_R3-76JqsKcgcKTu_A")
+load_dotenv()
 
-# Путь к service account json для Google Drive API (можно оставить по умолчанию)
-SERVICE_FILE = os.getenv("SERVICE_FILE", "secret-medium-482203-u6-d9fd06560236.json")
-
-# ID общего диска (Shared drive)
-DRIVE_ID = os.getenv("DRIVE_ID", "0AJVkdGNhd-rRUk9PVA")
-
-# Корневая папка на диске
+BOT_TOKEN = os.getenv("BOT_TOKEN") or os.getenv("TG_BOT_TOKEN")
+SERVICE_FILE = os.getenv("SERVICE_FILE", "service_account.json")
+DRIVE_ID = os.getenv("DRIVE_ID")
 ROOT_NAME = os.getenv("ROOT_NAME", "disk")
-
-# Языки для easyocr через запятую, например: "en,as,bn"
-OCR_LANGS = [s.strip() for s in os.getenv("OCR_LANGS", "en,as,bn").split(",") if s.strip()]
-
-# Области доступа для Google Drive API
+OCR_LANGS = [s.strip() for s in os.getenv("OCR_LANGS", "en,ru").split(",") if s.strip()]
 SCOPES = ["https://www.googleapis.com/auth/drive"]
-
-# Время ожидания (сек) для объединения фото в альбом перед отправкой сообщения
 ALBUM_WAIT = float(os.getenv("ALBUM_WAIT", "2.0"))
+ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID")
+
+DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY")
+DEEPSEEK_API_URL = os.getenv("DEEPSEEK_API_URL", "https://api.deepseek.com/chat/completions")
+DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
+DEEPSEEK_TIMEOUT = float(os.getenv("DEEPSEEK_TIMEOUT", "20"))
+
+LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+
+if find_spec("config_local"):
+    config_local = importlib.import_module("config_local")
+    BOT_TOKEN = BOT_TOKEN or getattr(config_local, "BOT_TOKEN", None)
+    SERVICE_FILE = os.getenv("SERVICE_FILE", getattr(config_local, "SERVICE_FILE", SERVICE_FILE))
+    DRIVE_ID = os.getenv("DRIVE_ID", getattr(config_local, "DRIVE_ID", DRIVE_ID))
+    ROOT_NAME = os.getenv("ROOT_NAME", getattr(config_local, "ROOT_NAME", ROOT_NAME))
