@@ -16,7 +16,21 @@ def ocr_phone_cleanup(text):
     for k, v in replace_map.items():
         text = text.replace(k, v)
     cleaned = re.sub(r'[^0-9]', '', text)
-    match = re.search(r'\d{11}', cleaned)
+    if not cleaned:
+        return None
+    match = re.search(r'20(1\d{9})', cleaned)
+    if match:
+        return f"0{match.group(1)}"
+    match = re.search(r'880(1\d{9})', cleaned)
+    if match:
+        return f"0{match.group(1)}"
+    match = re.search(r'01\d{9}', cleaned)
+    if match:
+        return match.group(0)
+    match = re.search(r'0\d{10}', cleaned)
+    if match:
+        return match.group(0)
+    match = re.search(r'\d{10,15}', cleaned)
     return match.group(0) if match else None
 # --- Вспомогательная функция для OCR с координатами ---
 def parse_text_blocks(path):
@@ -721,7 +735,11 @@ async def handle(update, context):
         found_label = False
         # Для Египта: ищем только по подписи, fallback — только если вообще ничего не найдено
         if selected_country and 'egypt' in selected_country:
-            phone_labels_egypt = phone_labels + [r"فودافون", r"رقم فودافون", r"فودافون كاش", r"vodafone"]
+            phone_labels_egypt = phone_labels + [
+                r"فودافون", r"رقم فودافون", r"فودافون كاش", r"vodafone",
+                r"رقم المحفظة", r"رقم المستلم", r"رقم المرسل", r"رقم الهاتف المحول إليه",
+                r"رقم الهاتف المحول اليه", r"رقم الهاتف المحوّل إليه", r"رقم الهاتف المحوّل اليه",
+            ]
             found_egypt_number = False
             for idx, (t, cx, cy) in enumerate(blocks):
                 for label in phone_labels_egypt:
@@ -837,7 +855,7 @@ async def handle(update, context):
                     number = all_nums_sorted[0][0]
                     number_input = all_nums_sorted[0][0]
         # 3b. Для Бангладеш: если номер не найден — ищем номер в строках с названием магазина (Store, Shop и т.д.)
-        if selected_country and 'bangladesh' in selected_country:
+        if selected_country == 'bangladesh' and number_receiver in (None, "", "не найден"):
             store_keywords = ["store", "shop", "mart", "bazaar", "market", "outlet", "limited", "ltd"]
             for t, cx, cy in blocks:
                 if any(kw in t.lower() for kw in store_keywords):
@@ -861,6 +879,15 @@ async def handle(update, context):
                     number = res
                 if not number_input:
                     number_input = res
+        if selected_country and 'egypt' in selected_country:
+            if number_receiver in (None, "", "не найден"):
+                res_for_receiver = extract_wallet(text)
+                if isinstance(res_for_receiver, tuple):
+                    candidate = res_for_receiver[0]
+                else:
+                    candidate = res_for_receiver
+                if candidate and candidate != "не найден":
+                    number_receiver = candidate
         if not shop or shop == "не найден":
             shop = extract_shop(text)
         if not receiver or receiver == "не найден":
