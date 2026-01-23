@@ -553,10 +553,15 @@ async def handle(update, context):
 
     chat_id = update.effective_chat.id
     media_id = update.message.media_group_id or f"single_{update.message.id}"
+    if media_id not in albums:
+        albums[media_id] = {"items": [], "task": None, "chat": chat_id, "progress_msg_id": None}
+    else:
+        if "chat" not in albums[media_id]:
+            albums[media_id]["chat"] = chat_id
+        if "progress_msg_id" not in albums[media_id]:
+            albums[media_id]["progress_msg_id"] = None
 
     if photos and not document:
-        if media_id not in albums:
-            albums[media_id] = {"items": [], "task": None, "chat": chat_id, "progress_msg_id": None}
         if not albums[media_id].get("photo_hint_sent"):
             await update.message.reply_text(
                 "Отправьте изображение как файл (Document) без сжатия — так распознавание будет точнее."
@@ -1020,6 +1025,10 @@ async def handle(update, context):
         print(f"\n---\n{datetime.now()}\nОшибка при обработке изображения (media_id={media_id}):\n{tb}\n", file=sys.stderr)
         logger.exception("Ошибка при обработке изображения: %s", tb)
         try:
+            if media_id not in albums:
+                albums[media_id] = {"items": [], "task": None, "chat": chat_id, "progress_msg_id": None}
+            elif "chat" not in albums[media_id]:
+                albums[media_id]["chat"] = chat_id
             albums[media_id]["items"].append({
                 "number": "ошибка",
                 "shop": "ошибка",
@@ -1055,7 +1064,9 @@ async def handle(update, context):
 
         # Безопасная инициализация albums[media_id], если не существует
         if media_id not in albums:
-            albums[media_id] = {"items": [], "task": None}
+            albums[media_id] = {"items": [], "task": None, "chat": chat_id, "progress_msg_id": None}
+        if "chat" not in albums[media_id]:
+            albums[media_id]["chat"] = chat_id
         albums[media_id]["task"] = asyncio.create_task(_send_album_after_delay(media_id, context))
 
 
