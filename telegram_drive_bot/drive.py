@@ -577,6 +577,14 @@ async def handle(update, context):
         await update.message.reply_text("Перед загрузкой скриншотов выберите страну через /country")
         return
 
+    selected_country = albums[chat_id]['selected_country']
+    try:
+        from ocr_pipeline import set_ocr_mode
+
+        set_ocr_mode(selected_country)
+    except Exception:
+        logger.debug("Не удалось установить режим OCR", exc_info=True)
+
     if document:
         tg_file = await document.get_file()
         suffix = Path(document.file_name).suffix if document.file_name else ".jpg"
@@ -730,7 +738,6 @@ async def handle(update, context):
 
 
         # --- Страна только из выбранной ---
-        selected_country = albums[chat_id]['selected_country']
         country = selected_country
         shop_parent_name = None
 
