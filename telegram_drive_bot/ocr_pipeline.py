@@ -23,7 +23,6 @@ def get_ocr_engine():
         _ocr_engine = PaddleOCR(
             use_angle_cls=True,
             lang=config.PADDLE_OCR_LANG,
-            show_log=False,
         )
     return _ocr_engine
 
@@ -52,7 +51,7 @@ def preprocess_image(path: str) -> Image.Image:
     except Exception:
         logger.debug("Не удалось применить биноризацию, оставляем авто-контраст", exc_info=True)
 
-    return image
+    return image.convert("RGB")
 
 
 def normalize_ocr_text(text: str) -> str:
@@ -84,11 +83,12 @@ def mask_sensitive(text: str) -> str:
 def run_ocr(path: str) -> str:
     image = preprocess_image(path)
     ocr = get_ocr_engine()
-    result = ocr.ocr(np.array(image), cls=True)
+    result = ocr.ocr(np.array(image))
     lines = []
-    if result:
-        for block in result[0]:
-            if len(block) > 1:
+    if result and isinstance(result, list):
+        blocks = result[0] if result and isinstance(result[0], list) else []
+        for block in blocks:
+            if len(block) > 1 and block[1]:
                 lines.append(block[1][0])
     return "\n".join(lines).strip()
 
@@ -96,23 +96,22 @@ def run_ocr(path: str) -> str:
 def run_ocr_with_blocks(path: str) -> List[Tuple[str, float, float]]:
     image = preprocess_image(path)
     ocr = get_ocr_engine()
-    result = ocr.ocr(np.array(image), cls=True)
+    result = ocr.ocr(np.array(image))
     blocks = []
-    if not result:
+    if not result or not isinstance(result, list):
         return blocks
-    with Image.open(path) as original:
-        width, height = original.size
-    for block in result[0]:
+    width, height = image.size
+    raw_blocks = result[0] if result and isinstance(result[0], list) else []
+    for block in raw_blocks:
         if len(block) < 2:
             continue
-        bbox, (text, _confidence) = block
+        bbox, (text, confidence) = block
+        if not bbox:
+            continue
         xs = [p[0] for p in bbox]
-        ys = [p[1] for p in bbox]
         center_x = (min(xs) + max(xs)) / 2 if xs else 0
-        center_y = (min(ys) + max(ys)) / 2 if ys else 0
         norm_x = center_x / width if width else 0
-        norm_y = center_y / height if height else 0
-        blocks.append((normalize_ocr_text(text), norm_x, norm_y))
+        blocks.append((normalize_ocr_text(text), float(confidence or 0.0), norm_x))
     return blocks
 
 

@@ -16,17 +16,36 @@ def ocr_phone_cleanup(text):
     for k, v in replace_map.items():
         text = text.replace(k, v)
     cleaned = re.sub(r'[^0-9]', '', text)
-    match = re.search(r'\d{11}', cleaned)
+    if not cleaned:
+        return None
+    match = re.search(r'20(1\d{9})', cleaned)
+    if match:
+        return f"0{match.group(1)}"
+    match = re.search(r'880(1\d{9})', cleaned)
+    if match:
+        return f"0{match.group(1)}"
+    match = re.search(r'01\d{9}', cleaned)
+    if match:
+        return match.group(0)
+    match = re.search(r'0\d{10}', cleaned)
+    if match:
+        return match.group(0)
+    match = re.search(r'\d{10,15}', cleaned)
     return match.group(0) if match else None
 # --- Вспомогательная функция для OCR с координатами ---
 def parse_text_blocks(path):
     """
     Выполняет OCR с координатами блоков текста с помощью PaddleOCR.
-    Возвращает список кортежей (text, center_x, center_y), где center_x и center_y — координаты центра блока (от 0 до 1).
+    Возвращает список кортежей (text, center_x, center_y), где center_x — координата центра блока по X (0..1).
+    center_y используется как нейтральная заглушка (0.5), так как OCR-версия возвращает только координату X.
     """
     from ocr_pipeline import run_ocr_with_blocks
 
-    return run_ocr_with_blocks(path)
+    raw_blocks = run_ocr_with_blocks(path)
+    blocks = []
+    for text, _confidence, norm_x in raw_blocks:
+        blocks.append((text, norm_x, 0.5))
+    return blocks
 
 # === Вспомогательные функции ===
 def split_compound_name(s: str) -> str:
@@ -539,10 +558,15 @@ async def handle(update, context):
 
     chat_id = update.effective_chat.id
     media_id = update.message.media_group_id or f"single_{update.message.id}"
+    if media_id not in albums:
+        albums[media_id] = {"items": [], "task": None, "chat": chat_id, "progress_msg_id": None}
+    else:
+        if "chat" not in albums[media_id]:
+            albums[media_id]["chat"] = chat_id
+        if "progress_msg_id" not in albums[media_id]:
+            albums[media_id]["progress_msg_id"] = None
 
     if photos and not document:
-        if media_id not in albums:
-            albums[media_id] = {"items": [], "task": None, "chat": chat_id, "progress_msg_id": None}
         if not albums[media_id].get("photo_hint_sent"):
             await update.message.reply_text(
                 "Отправьте изображение как файл (Document) без сжатия — так распознавание будет точнее."
@@ -721,7 +745,11 @@ async def handle(update, context):
         found_label = False
         # Для Египта: ищем только по подписи, fallback — только если вообще ничего не найдено
         if selected_country and 'egypt' in selected_country:
-            phone_labels_egypt = phone_labels + [r"فودافون", r"رقم فودافون", r"فودافون كاش", r"vodafone"]
+            phone_labels_egypt = phone_labels + [
+                r"فودافون", r"رقم فودافون", r"فودافون كاش", r"vodafone",
+                r"رقم المحفظة", r"رقم المستلم", r"رقم المرسل", r"رقم الهاتف المحول إليه",
+                r"رقم الهاتف المحول اليه", r"رقم الهاتف المحوّل إليه", r"رقم الهاتف المحوّل اليه",
+            ]
             found_egypt_number = False
             for idx, (t, cx, cy) in enumerate(blocks):
                 for label in phone_labels_egypt:
@@ -837,7 +865,7 @@ async def handle(update, context):
                     number = all_nums_sorted[0][0]
                     number_input = all_nums_sorted[0][0]
         # 3b. Для Бангладеш: если номер не найден — ищем номер в строках с названием магазина (Store, Shop и т.д.)
-        if selected_country and 'bangladesh' in selected_country:
+        if selected_country == 'bangladesh' and number_receiver in (None, "", "не найден"):
             store_keywords = ["store", "shop", "mart", "bazaar", "market", "outlet", "limited", "ltd"]
             for t, cx, cy in blocks:
                 if any(kw in t.lower() for kw in store_keywords):
@@ -861,6 +889,15 @@ async def handle(update, context):
                     number = res
                 if not number_input:
                     number_input = res
+        if selected_country and 'egypt' in selected_country:
+            if number_receiver in (None, "", "не найден"):
+                res_for_receiver = extract_wallet(text)
+                if isinstance(res_for_receiver, tuple):
+                    candidate = res_for_receiver[0]
+                else:
+                    candidate = res_for_receiver
+                if candidate and candidate != "не найден":
+                    number_receiver = candidate
         if not shop or shop == "не найден":
             shop = extract_shop(text)
         if not receiver or receiver == "не найден":
@@ -993,6 +1030,10 @@ async def handle(update, context):
         print(f"\n---\n{datetime.now()}\nОшибка при обработке изображения (media_id={media_id}):\n{tb}\n", file=sys.stderr)
         logger.exception("Ошибка при обработке изображения: %s", tb)
         try:
+            if media_id not in albums:
+                albums[media_id] = {"items": [], "task": None, "chat": chat_id, "progress_msg_id": None}
+            elif "chat" not in albums[media_id]:
+                albums[media_id]["chat"] = chat_id
             albums[media_id]["items"].append({
                 "number": "ошибка",
                 "shop": "ошибка",
@@ -1028,7 +1069,9 @@ async def handle(update, context):
 
         # Безопасная инициализация albums[media_id], если не существует
         if media_id not in albums:
-            albums[media_id] = {"items": [], "task": None}
+            albums[media_id] = {"items": [], "task": None, "chat": chat_id, "progress_msg_id": None}
+        if "chat" not in albums[media_id]:
+            albums[media_id]["chat"] = chat_id
         albums[media_id]["task"] = asyncio.create_task(_send_album_after_delay(media_id, context))
 
 
