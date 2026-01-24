@@ -36,11 +36,16 @@ def ocr_phone_cleanup(text):
 def parse_text_blocks(path):
     """
     Выполняет OCR с координатами блоков текста с помощью PaddleOCR.
-    Возвращает список кортежей (text, center_x, center_y), где center_x и center_y — координаты центра блока (от 0 до 1).
+    Возвращает список кортежей (text, center_x, center_y), где center_x — координата центра блока по X (0..1).
+    center_y используется как нейтральная заглушка (0.5), так как OCR-версия возвращает только координату X.
     """
     from ocr_pipeline import run_ocr_with_blocks
 
-    return run_ocr_with_blocks(path)
+    raw_blocks = run_ocr_with_blocks(path)
+    blocks = []
+    for text, _confidence, norm_x in raw_blocks:
+        blocks.append((text, norm_x, 0.5))
+    return blocks
 
 # === Вспомогательные функции ===
 def split_compound_name(s: str) -> str:
@@ -572,6 +577,14 @@ async def handle(update, context):
         await update.message.reply_text("Перед загрузкой скриншотов выберите страну через /country")
         return
 
+    selected_country = albums[chat_id]['selected_country']
+    try:
+        from ocr_pipeline import set_ocr_mode
+
+        set_ocr_mode(selected_country)
+    except Exception:
+        logger.debug("Не удалось установить режим OCR", exc_info=True)
+
     if document:
         tg_file = await document.get_file()
         suffix = Path(document.file_name).suffix if document.file_name else ".jpg"
@@ -725,7 +738,6 @@ async def handle(update, context):
 
 
         # --- Страна только из выбранной ---
-        selected_country = albums[chat_id]['selected_country']
         country = selected_country
         shop_parent_name = None
 
