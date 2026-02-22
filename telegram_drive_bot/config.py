@@ -2,7 +2,11 @@ import importlib
 import os
 from importlib.util import find_spec
 
-from dotenv import load_dotenv
+try:
+    from dotenv import load_dotenv
+except ImportError:  # pragma: no cover - optional runtime dependency
+    def load_dotenv(*_args, **_kwargs):
+        return False
 
 load_dotenv()
 
