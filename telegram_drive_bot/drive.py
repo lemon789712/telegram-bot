@@ -107,24 +107,59 @@ import traceback
 from datetime import datetime
 from pathlib import Path
 
-import requests
+try:
+    import requests
+except ImportError:  # pragma: no cover - optional runtime dependency
+    requests = None
 
-from google.oauth2.service_account import Credentials
-from google.auth.exceptions import RefreshError
-from googleapiclient.discovery import build
-from googleapiclient.http import MediaFileUpload
+try:
+    from google.oauth2.service_account import Credentials
+    from google.auth.exceptions import RefreshError
+    from googleapiclient.discovery import build
+    from googleapiclient.http import MediaFileUpload
+except ImportError:  # pragma: no cover - optional runtime dependency
+    Credentials = None
+    RefreshError = Exception
+    build = None
+    MediaFileUpload = None
 
-from telegram.ext import Application, MessageHandler, filters, CommandHandler, CallbackQueryHandler
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+try:
+    from telegram.ext import Application, MessageHandler, filters, CommandHandler, CallbackQueryHandler
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+except ImportError:  # pragma: no cover - optional runtime dependency
+    Application = None
+    MessageHandler = None
+    filters = None
+    CommandHandler = None
+    CallbackQueryHandler = None
+    InlineKeyboardButton = None
+    InlineKeyboardMarkup = None
 
 import config
-from ocr_pipeline import (
-    extract_candidate_ids,
-    extract_candidate_phones,
-    log_ocr_result,
-    mask_sensitive,
-    normalize_ocr_text,
-)
+
+try:
+    from ocr_pipeline import (
+        extract_candidate_ids,
+        extract_candidate_phones,
+        log_ocr_result,
+        mask_sensitive,
+        normalize_ocr_text,
+    )
+except Exception:  # pragma: no cover - optional runtime dependency
+    def extract_candidate_ids(_text):
+        return []
+
+    def extract_candidate_phones(_text):
+        return []
+
+    def log_ocr_result(_path, _text):
+        return None
+
+    def mask_sensitive(text):
+        return text
+
+    def normalize_ocr_text(text):
+        return text
 
 
 logging.basicConfig(
@@ -144,6 +179,8 @@ albums = {}
 ################ GOOGLE ################
 
 try:
+    if Credentials is None or build is None:
+        raise ImportError("Пакеты Google API не установлены")
     if not SERVICE_FILE or not Path(SERVICE_FILE).exists():
         raise FileNotFoundError(f"Файл сервисного аккаунта не найден: {SERVICE_FILE}")
     creds = Credentials.from_service_account_file(SERVICE_FILE, scopes=config.SCOPES)
