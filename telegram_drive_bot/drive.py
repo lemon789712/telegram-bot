@@ -96,6 +96,23 @@ def extract_text(path):
 
     return run_ocr(path)
 
+
+def get_ocr_reader():
+    """
+    Обратная совместимость для локальных скриптов.
+
+    Раньше проект использовал EasyOCR reader, теперь OCR работает через
+    `ocr_pipeline.get_ocr_engine`. Возвращаем движок, если он доступен,
+    иначе `None` без падения импорта.
+    """
+    try:
+        from ocr_pipeline import get_ocr_engine
+
+        return get_ocr_engine()
+    except Exception:
+        logger.debug("OCR engine недоступен", exc_info=True)
+        return None
+
 import asyncio
 import json
 import logging

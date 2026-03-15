@@ -1,7 +1,7 @@
 import sys
 from pathlib import Path
 
-from drive import extract_text, extract_wallet, extract_shop, extract_receiver, detect_country, parse_text_blocks, get_ocr_reader
+from drive import extract_text, extract_wallet, extract_shop, extract_receiver, detect_country, parse_text_blocks
 
 
 def run(path):
@@ -16,8 +16,8 @@ def run(path):
         try:
             blocks = parse_text_blocks(str(p))
             print("--- OCR BLOCKS (text @ approx center_x) ---")
-            for t, cx in blocks:
-                print(f"{cx:.2f}: {t}")
+            for t, cx, cy in blocks:
+                print(f"x={cx:.2f}, y={cy:.2f}: {t}")
         except Exception as e:
             print("blocks parsing unavailable:", e)
 
